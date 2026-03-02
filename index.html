@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>极速狂飙 - Retro Racer</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            background-color: #222;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden;
+        }
+        canvas {
+            border: 4px solid #444;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+            background-color: #333;
+        }
+        #ui-overlay {
+            position: absolute;
+            color: white;
+            text-align: center;
+            pointer-events: none;
+        }
+        .game-over {
+            font-size: 48px;
+            color: #ff4444;
+            text-shadow: 2px 2px #000;
+            display: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-overlay">
+        <div id="game-over-text" class="game-over">GAME OVER</div>
+        <div id="final-score"></div>
+    </div>
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+/**
+ * 核心游戏对象 - 封装所有逻辑与渲染
+ */
+const Game = {
+    // 1. 初始化设置
+    init() {
+        this.canvas = document.getElementById('gameCanvas');
+        this.ctx = this.canvas.getContext('2d');
+        this.canvas.width = 400;
+        this.canvas.height = 600;
+
+        // 游戏平衡参数
+        this.config = {
+            baseSpeed: 5,        // 基础滚动速度
+            laneWidth: 300,      // 赛道宽度
+            grassWidth: 50,      // 两侧草地宽度
+            spawnRate: 0.02,     // 初始障碍物生成概率
+            difficultyInterval: 10000 // 10秒提升一次难度
+        };
+
+        this.reset();
+        this.bindEvents();
+        this.loop();
+    },
+
+    // 2. 重置游戏状态
+    reset() {
+        this.score = 0;
+        this.speed = this.config.baseSpeed;
+        // start with a slightly lower spawn rate so fewer cars at beginning
+        this.spawnRate = this.config.spawnRate * 0.5;
+        this.isGameOver = false;
+        this.lastDifficultyUpdate = Date.now();
+        this.bgOffset = 0; // 用于背景动画偏移
+
+        // 玩家对象
+        this.player = {
+            x: 180,
+            y: 500,
+            w: 40,
+            h: 70,
+            color: '#3498db',
+            vx: 0,
+            vy: 0,
+            speed: 5
+        };
+
+        this.enemies = [];
+        this.keys = {};
+
+        document.getElementById('game-over-text').style.display = 'none';
+        document.getElementById('final-score').innerText = '';
+    },
+
+    // 3. 事件监听
+    bindEvents() {
+        window.addEventListener('keydown', (e) => this.keys[e.code] = true);
+        window.addEventListener('keyup', (e) => this.keys[e.code] = false);
+        // 游戏结束点击重启
+        window.addEventListener('mousedown', () => { if(this.isGameOver) this.reset(); });
+    },
+
+    // 4. 逻辑更新
+    update() {
+        if (this.isGameOver) return;
+
+        // 计分
+        this.score += 1;
+
+        // 难度曲线：每10秒增加速度和生成频率
+        let now = Date.now();
+        if (now - this.lastDifficultyUpdate > this.config.difficultyInterval) {
+            this.speed += 1;
+            this.spawnRate += 0.005;
+            this.lastDifficultyUpdate = now;
+            console.log("Level Up! Speed:", this.speed);
+        }
+
+        // 玩家移动逻辑
+        if (this.keys['ArrowLeft'] && this.player.x > this.config.grassWidth) this.player.x -= this.player.speed;
+        if (this.keys['ArrowRight'] && this.player.x < this.canvas.width - this.config.grassWidth - this.player.w) this.player.x += this.player.speed;
+        if (this.keys['ArrowUp'] && this.player.y > 0) this.player.y -= this.player.speed;
+        if (this.keys['ArrowDown'] && this.player.y < this.canvas.height - this.player.h) this.player.y += this.player.speed;
+
+        // 背景偏移（向下流动效果）
+        this.bgOffset = (this.bgOffset + this.speed) % 60;
+
+        // 生成障碍物（避免与已有车辆重叠）
+        if (Math.random() < this.spawnRate) {
+            // 尝试几次生成不重叠的新车辆
+            for (let attempt = 0; attempt < 5; attempt++) {
+                let candidate = {
+                    x: this.config.grassWidth + Math.random() * (this.config.laneWidth - 40),
+                    y: -100,
+                    w: 40,
+                    h: 70,
+                    color: '#e74c3c'
+                };
+                let collision = this.enemies.some(e =>
+                    this.rectIntersect(candidate.x, candidate.y, candidate.w, candidate.h,
+                                       e.x, e.y, e.w, e.h)
+                );
+                if (!collision) {
+                    this.enemies.push(candidate);
+                    break;
+                }
+                // 如果重叠，继续尝试生成其它位置
+            }
+        }
+
+        // 障碍物更新与回收
+        for (let i = this.enemies.length - 1; i >= 0; i--) {
+            let e = this.enemies[i];
+            e.y += this.speed;
+
+            // AABB 碰撞检测
+            if (this.rectIntersect(this.player.x, this.player.y, this.player.w, this.player.h, 
+                                 e.x, e.y, e.w, e.h)) {
+                this.gameOver();
+            }
+
+            // 超出屏幕销毁
+            if (e.y > this.canvas.height) {
+                this.enemies.splice(i, 1);
+            }
+        }
+    },
+
+    // 5. 渲染引擎
+    draw() {
+        const { ctx, canvas, config } = this;
+
+        // A. 绘制草地
+        ctx.fillStyle = '#27ae60';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // B. 绘制赛道
+        ctx.fillStyle = '#444';
+        ctx.fillRect(config.grassWidth, 0, config.laneWidth, canvas.height);
+
+        // C. 绘制路中心虚线
+        ctx.strokeStyle = '#fff';
+        ctx.setLineDash([30, 30]);
+        ctx.lineWidth = 4;
+        ctx.lineDashOffset = -this.bgOffset;
+        ctx.beginPath();
+        ctx.moveTo(canvas.width / 2, 0);
+        ctx.lineTo(canvas.width / 2, canvas.height);
+        ctx.stroke();
+        ctx.setLineDash([]); // 重置
+
+        // D. 绘制玩家（赛车形状简单修饰）
+        this.drawCar(this.player.x, this.player.y, this.player.w, this.player.h, this.player.color);
+
+        // E. 绘制障碍物
+        this.enemies.forEach(e => {
+            this.drawCar(e.x, e.y, e.w, e.h, e.color);
+        });
+
+        // F. 绘制UI分数
+        ctx.fillStyle = "white";
+        ctx.font = "20px Arial";
+        ctx.fillText(`SCORE: ${this.score}`, 20, 30);
+        ctx.fillText(`SPEED: ${Math.floor(this.speed)}`, 20, 60);
+    },
+
+    // 绘制简易赛车辅助函数
+    drawCar(x, y, w, h, color) {
+        const { ctx } = this;
+        // 车身
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y, w, h);
+        // 轮胎
+        ctx.fillStyle = "#000";
+        ctx.fillRect(x - 5, y + 10, 5, 15); // 左前
+        ctx.fillRect(x + w, y + 10, 5, 15); // 右前
+        ctx.fillRect(x - 5, y + h - 25, 5, 15); // 左后
+        ctx.fillRect(x + w, y + h - 25, 5, 15); // 右后
+        // 挡风玻璃
+        ctx.fillStyle = "rgba(255,255,255,0.5)";
+        ctx.fillRect(x + 5, y + 15, w - 10, 15);
+    },
+
+    // AABB 矩形碰撞检测算法
+    rectIntersect(x1, y1, w1, h1, x2, y2, w2, h2) {
+        return x2 < x1 + w1 && x2 + w2 > x1 && y2 < y1 + h1 && y2 + h2 > y1;
+    },
+
+    // 游戏结束处理
+    gameOver() {
+        this.isGameOver = true;
+        document.getElementById('game-over-text').style.display = 'block';
+        document.getElementById('final-score').innerText = `Final Score: ${this.score}\nClick to Restart`;
+    },
+
+    // 6. 游戏循环
+    loop() {
+        this.update();
+        this.draw();
+        requestAnimationFrame(() => this.loop());
+    }
+};
+
+// 启动游戏
+Game.init();
+</script>
+</body>
+</html>
